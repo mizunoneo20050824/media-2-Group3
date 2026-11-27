@@ -3,10 +3,14 @@ import { OrbitControls } from
   "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from
   "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/GLTFLoader.js";
+import { DRACOLoader } from
+  "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/DRACOLoader.js";
 import { seatLayouts } from "./seat-layouts.js";
 
 const MODEL_URL = "./test.glb";
 const MAP_URL = "./national_stadium_seat_blocks.svg";
+const dracoLoader = new DRACOLoader();
+dracoLoader.setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/libs/draco/");
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xf0f3f7);
 
@@ -383,7 +387,9 @@ renderer.domElement.addEventListener("pointerup", stopLook);
 renderer.domElement.addEventListener("pointercancel", stopLook);
 
 function loadModel() {
-  new GLTFLoader().load(MODEL_URL, (gltf) => {
+  const gltfLoader = new GLTFLoader();
+  gltfLoader.setDRACOLoader(dracoLoader);
+  gltfLoader.load(MODEL_URL, (gltf) => {
     model = gltf.scene;
     scene.add(model);
     const bounds = new THREE.Box3().setFromObject(model);
