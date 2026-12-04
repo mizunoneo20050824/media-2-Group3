@@ -7,7 +7,7 @@ import { DRACOLoader } from
   "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/DRACOLoader.js";
 import { seatLayouts } from "./seat-layouts.js";
 
-const MODEL_URL = "./t2.glb";
+const MODEL_URL = "./blender-tools/work/seat-optimized.glb";
 const MAP_URL = "./national_stadium_seat_blocks.svg";
 const SEAT_CAMERA_HEIGHT_OFFSET = 0.8;
 const dracoLoader = new DRACOLoader();
@@ -35,7 +35,7 @@ const orbitHint = document.querySelector("#orbit-hint");
 let model = null;
 const seatBlockTargets = new Map();
 const seatObjectTargets = new Map();
-const seatObjectTargetBlocks = new Set(["125", "128", "129", "130", "131", "132", "133", "134"]);
+const tier1SeatIdsByBlock = new Map();
 const wheelchairTargetSeatNames = {
   "125": "125-24-48",
   "128": "128-24-124",
@@ -180,6 +180,13 @@ function showBlock(blockId, blockElement) {
     showCustomBlock(blockId, seatLayout, tier, sectorIndex);
     return;
   }
+  if (tier === tiers.T1) {
+    const modelSeatIds = tier1SeatIdsByBlock.get(String(blockId)) || [];
+    if (modelSeatIds.length) {
+      showModelSeatBlock(blockId, tier, modelSeatIds);
+      return;
+    }
+  }
   const rowCount = 5;
   const seatCount = 8;
   const markers = [];
@@ -198,6 +205,59 @@ function showBlock(blockId, blockElement) {
   }
   seatMap.classList.add("is-detail");
   seatMap.innerHTML = `<div class="seat-map-header"><button class="map-back" type="button">ブロック図へ戻る</button><strong>${blockId} の座席</strong><span>${rowCount}列・${seatCount}席（試作）</span></div><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 540" role="group" aria-label="${blockId} 座席図"><style>.seat-choice circle{fill:#9ec5e8;stroke:#315878;stroke-width:2;cursor:pointer}.seat-choice:hover circle,.seat-choice:focus circle{fill:#f39b52}.seat-choice text{font:700 12px system-ui,sans-serif;fill:#20384c;text-anchor:middle;dominant-baseline:middle;pointer-events:none}.row-label{font:14px system-ui,sans-serif;fill:#586b7b;text-anchor:end;dominant-baseline:middle}</style><text x="350" y="38" text-anchor="middle" font-family="system-ui" font-weight="700">フィールド側</text>${Array.from({ length: rowCount }, (_, row) => `<text class="row-label" x="62" y="${101 + row * 82}">${row + 1}列</text>`).join("")}${markers.join("")}</svg>`;
+  seatMap.querySelector(".map-back").addEventListener("click", showOverview);
+  seatMap.querySelectorAll("[data-seat-index]").forEach((seat) => {
+    seat.addEventListener("click", () => enterSeat(Number(seat.dataset.seatIndex)));
+    seat.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") enterSeat(Number(seat.dataset.seatIndex));
+    });
+  });
+  updateControlsUi();
+}
+
+function showModelSeatBlock(blockId, tier, seatIds) {
+  const rowsByNumber = new Map();
+  for (const id of seatIds) {
+    const match = id.match(/^\d{3}-(\d+)-(\d+)$/);
+    if (!match) continue;
+    const rowNumber = Number(match[1]);
+    const seatNumber = Number(match[2]);
+    if (!rowsByNumber.has(rowNumber)) rowsByNumber.set(rowNumber, []);
+    rowsByNumber.get(rowNumber).push({ id, seatNumber });
+  }
+
+  const rows = [...rowsByNumber.entries()]
+    .sort(([rowA], [rowB]) => rowA - rowB)
+    .map(([rowNumber, seats]) => ({
+      rowNumber,
+      seats: seats.sort((a, b) => a.seatNumber - b.seatNumber),
+    }));
+  const maxSeatsInRow = Math.max(...rows.map((row) => row.seats.length));
+  const seatPitch = Math.min(38, 920 / maxSeatsInRow);
+  const seatWidth = Math.max(16, seatPitch - 4);
+  const seatHeight = 28;
+  const rowPitch = 42;
+  const svgHeight = 120 + rows.length * rowPitch;
+  const markers = [];
+  let index = 0;
+
+  rows.forEach(({ rowNumber, seats }, rowIndex) => {
+    const y = 70 + (rows.length - 1 - rowIndex) * rowPitch;
+    const rowWidth = (seats.length - 1) * seatPitch;
+    const startX = (1000 - rowWidth) / 2;
+    markers.push(`<text class="row-label" x="38" y="${y + seatHeight / 2}">${rowNumber}列</text>`);
+
+    seats.forEach(({ id }, seatIndex) => {
+      const x = startX + seatIndex * seatPitch - seatWidth / 2;
+      markers.push(`<g class="seat-choice" data-seat-index="${index}" tabindex="0" role="button" aria-label="${id}"><rect x="${x}" y="${y}" width="${seatWidth}" height="${seatHeight}" rx="3"/><text x="${x + seatWidth / 2}" y="${y + seatHeight / 2}">${id}</text><title>${id}</title></g>`);
+      const fallbackPosition = new THREE.Vector3();
+      seatPositions[index] = getSeatPositionForBlock(blockId, tier, fallbackPosition, id);
+      index++;
+    });
+  });
+
+  seatMap.classList.add("is-detail");
+  seatMap.innerHTML = `<div class="seat-map-header"><button class="map-back" type="button">ブロック図へ戻る</button><strong>${blockId} の座席</strong><span>${rows.length}列・${seatIds.length}席</span></div><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 ${svgHeight}" role="group" aria-label="${blockId} 座席図"><style>.seat-choice rect{fill:#9ec5e8;stroke:#315878;stroke-width:1.5;cursor:pointer}.seat-choice:hover rect,.seat-choice:focus rect{fill:#f39b52}.seat-choice text{font:600 6.5px system-ui,sans-serif;fill:#20384c;text-anchor:middle;dominant-baseline:middle;pointer-events:none}.row-label{font:14px system-ui,sans-serif;fill:#586b7b;text-anchor:end;dominant-baseline:middle}</style>${markers.join("")}<text x="500" y="${svgHeight - 18}" text-anchor="middle" font-family="system-ui" font-weight="700">フィールド側</text></svg>`;
   seatMap.querySelector(".map-back").addEventListener("click", showOverview);
   seatMap.querySelectorAll("[data-seat-index]").forEach((seat) => {
     seat.addEventListener("click", () => enterSeat(Number(seat.dataset.seatIndex)));
@@ -337,12 +397,10 @@ function showCustomBlock(blockId, layout, tier, sectorIndex) {
 
 const seatPositions = [];
 function getSeatPositionForBlock(blockId, tier, fallbackPosition, seatObjectName = null) {
-  if (tier === tiers.T1 && seatObjectTargetBlocks.has(String(blockId))) {
-    const targetName = seatObjectName || wheelchairTargetSeatNames[String(blockId)];
-    return seatObjectTargets.get(targetName)?.clone() || fallbackPosition;
-  }
   if (tier === tiers.T1 && /^1\d{2}$/.test(String(blockId))) {
-    return seatBlockTargets.get(String(blockId))?.clone() || fallbackPosition;
+    const targetName = seatObjectName || wheelchairTargetSeatNames[String(blockId)];
+    const seatTarget = targetName ? seatObjectTargets.get(targetName) : null;
+    return seatTarget?.clone() || seatBlockTargets.get(String(blockId))?.clone() || fallbackPosition;
   }
   return fallbackPosition;
 }
@@ -431,10 +489,14 @@ function loadModel() {
         const bounds = new THREE.Box3().setFromObject(object);
         if (!bounds.isEmpty()) seatBlockTargets.set(match[1], bounds.getCenter(new THREE.Vector3()));
       }
-      if (/^(125|128|129|130|131|132|133|134)-\d+-\d+$/.test(object.name)) {
+      const seatMatch = object.name.match(/^(1\d{2})-\d+-\d+$/);
+      if (seatMatch) {
         const target = new THREE.Vector3();
         object.getWorldPosition(target);
         seatObjectTargets.set(object.name, target);
+        const blockId = seatMatch[1];
+        if (!tier1SeatIdsByBlock.has(blockId)) tier1SeatIdsByBlock.set(blockId, []);
+        tier1SeatIdsByBlock.get(blockId).push(object.name);
       }
     });
     const bounds = new THREE.Box3().setFromObject(model);
