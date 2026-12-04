@@ -7,8 +7,9 @@ import { DRACOLoader } from
   "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/DRACOLoader.js";
 import { seatLayouts } from "./seat-layouts.js";
 
-const MODEL_URL = "./test.glb";
+const MODEL_URL = "./t2.glb";
 const MAP_URL = "./national_stadium_seat_blocks.svg";
+const SEAT_CAMERA_HEIGHT_OFFSET = 0.8;
 const dracoLoader = new DRACOLoader();
 dracoLoader.setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/libs/draco/");
 const scene = new THREE.Scene();
@@ -32,6 +33,19 @@ const orbitControls = document.querySelector("#orbit-controls");
 const orbitToggle = document.querySelector("#orbit-toggle");
 const orbitHint = document.querySelector("#orbit-hint");
 let model = null;
+const seatBlockTargets = new Map();
+const seatObjectTargets = new Map();
+const seatObjectTargetBlocks = new Set(["125", "128", "129", "130", "131", "132", "133", "134"]);
+const wheelchairTargetSeatNames = {
+  "125": "125-24-48",
+  "128": "128-24-124",
+  "129": "129-24-154",
+  "130": "130-24-184",
+  "131": "131-24-191",
+  "132": "132-24-244",
+  "133": "133-24-274",
+  "134": "134-24-304",
+};
 let mapSvg = "";
 let arenaReady = false;
 let seatView = false;
@@ -179,7 +193,7 @@ function showBlock(blockId, blockElement) {
       const radii = seatRadii(tier, t);
       const position = new THREE.Vector3(radii.x * Math.sin(theta), tier.y + row * tier.rise, -radii.z * Math.cos(theta));
       markers.push(`<g class="seat-choice" data-seat-index="${index}" tabindex="0" role="button" aria-label="${row + 1}列 ${col + 1}番"><circle cx="${x}" cy="${y}" r="18"/><text x="${x}" y="${y + 1}">${col + 1}</text><title>${row + 1}列 ${col + 1}番</title></g>`);
-      seatPositions[index] = position;
+      seatPositions[index] = getSeatPositionForBlock(blockId, tier, position);
     }
   }
   seatMap.classList.add("is-detail");
@@ -231,10 +245,16 @@ function showCustomBlock(blockId, layout, tier, sectorIndex) {
       const wheelchairClass = id.startsWith("WA-") ? "wheelchair-seat wheelchair-seat-fwa" : "wheelchair-seat";
       const sizeClass = id.startsWith("W-") ? " wheelchair-seat-fw" : "";
       markers.push(`<g class="seat-choice ${wheelchairClass}${sizeClass}" data-seat-index="${index}" tabindex="0" role="button" aria-label="車椅子席 ${id}"><rect x="${x}" y="${y}" width="${size.width}" height="${size.height}" rx="3"/><text x="${x + size.width / 2}" y="29">${id}</text><title>車椅子席 ${id}</title></g>`);
-      seatPositions[index] = new THREE.Vector3(
+      const position = new THREE.Vector3(
         radii.x * Math.sin(theta),
         tier.y + rowCount * tier.rise * 0.12,
         -radii.z * Math.cos(theta)
+      );
+      seatPositions[index] = getSeatPositionForBlock(
+        blockId,
+        tier,
+        position,
+        wheelchairTargetSeatNames[String(blockId)] || id
       );
       index++;
       nextX += size.width + colGap;
@@ -279,7 +299,7 @@ function showCustomBlock(blockId, layout, tier, sectorIndex) {
             : layout.firstSeatNumberAtRight - (count - 1 - col));
       const id = `${blockId}-${rowNumber}-${idNumber}`;
       markers.push(`<g class="seat-choice" data-seat-index="${index}" tabindex="0" role="button" aria-label="${id}"><rect x="${x}" y="${y}" width="${seatWidth}" height="${seatHeight}" rx="3"/><text x="${x + seatWidth / 2}" y="${y + seatHeight / 2}">${id}</text><title>${id}</title></g>`);
-      seatPositions[index] = position;
+      seatPositions[index] = getSeatPositionForBlock(blockId, tier, position, id);
       index++;
     }
   }
@@ -316,6 +336,17 @@ function showCustomBlock(blockId, layout, tier, sectorIndex) {
 }
 
 const seatPositions = [];
+function getSeatPositionForBlock(blockId, tier, fallbackPosition, seatObjectName = null) {
+  if (tier === tiers.T1 && seatObjectTargetBlocks.has(String(blockId))) {
+    const targetName = seatObjectName || wheelchairTargetSeatNames[String(blockId)];
+    return seatObjectTargets.get(targetName)?.clone() || fallbackPosition;
+  }
+  if (tier === tiers.T1 && /^1\d{2}$/.test(String(blockId))) {
+    return seatBlockTargets.get(String(blockId))?.clone() || fallbackPosition;
+  }
+  return fallbackPosition;
+}
+
 function seatTheta(sectorIndex, col, count) {
   const center = sectorIndex * Math.PI / 4;
   const spread = Math.PI / 4 * 0.72;
@@ -328,6 +359,7 @@ function seatRadii(tier, t) {
 function enterSeat(index) {
   if (!model || !seatPositions[index]) return;
   seatPosition.copy(seatPositions[index]);
+  seatPosition.y += SEAT_CAMERA_HEIGHT_OFFSET;
   seatTarget.set(0, 3, 0);
   moveStartPosition.copy(camera.position);
   moveStartTarget.copy(controls.target);
@@ -392,6 +424,19 @@ function loadModel() {
   gltfLoader.load(MODEL_URL, (gltf) => {
     model = gltf.scene;
     scene.add(model);
+    model.updateMatrixWorld(true);
+    model.traverse((object) => {
+      const match = object.name.match(/^Seats_Tier1_(1\d{2})$/);
+      if (match) {
+        const bounds = new THREE.Box3().setFromObject(object);
+        if (!bounds.isEmpty()) seatBlockTargets.set(match[1], bounds.getCenter(new THREE.Vector3()));
+      }
+      if (/^(125|128|129|130|131|132|133|134)-\d+-\d+$/.test(object.name)) {
+        const target = new THREE.Vector3();
+        object.getWorldPosition(target);
+        seatObjectTargets.set(object.name, target);
+      }
+    });
     const bounds = new THREE.Box3().setFromObject(model);
     const size = bounds.getSize(new THREE.Vector3());
     const center = bounds.getCenter(new THREE.Vector3());
@@ -404,7 +449,7 @@ function loadModel() {
     controls.update();
     arenaReady = true;
     updateControlsUi();
-  }, undefined, (error) => showMapError(new Error(`test.glb の読み込みに失敗しました: ${error.message || error}`)));
+  }, undefined, (error) => showMapError(new Error(`${MODEL_URL} の読み込みに失敗しました: ${error.message || error}`)));
 }
 
 window.addEventListener("resize", () => {
