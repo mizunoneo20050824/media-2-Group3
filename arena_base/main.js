@@ -164,8 +164,13 @@ function showBlock(blockId, blockElement) {
   // national_stadium_seat_blocks.svg 上のピッチ実中心 (556, 383) と 3D(X,Z) 縦横比補正
   const centerX = 556;
   const centerY = 383;
-  const scaleZ = 0.325;
-  const scaleX = 0.290;
+  const scaleMap = {
+    T1: { z: 0.355, x: 0.340 },
+    T2: { z: 0.340, x: 0.315 },
+    T3: { z: 0.325, x: 0.290 },
+  };
+  const scaleZ = (scaleMap[tierId] || scaleMap.T3).z;
+  const scaleX = (scaleMap[tierId] || scaleMap.T3).x;
   const ctm = svg.getScreenCTM().inverse().multiply(blockElement.getScreenCTM());
   const blockCenter = new DOMPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2).matrixTransform(ctm);
   const sectorIndex = Math.atan2((blockCenter.x - centerX) * scaleZ, (blockCenter.y - centerY) * scaleX);
@@ -186,31 +191,9 @@ function showBlock(blockId, blockElement) {
   } else {
     diffs = [-(Math.PI / 180) * 2.2, (Math.PI / 180) * 2.2];
   }
-  // 3Dモデルから検出した実ブロック一覧に紐づける
+  // 3Dモデルから検出した実ブロックのうち、SVGブロックの角度に最も近いものに紐づける
   const detected = tierBlocksMap[tierId] || [];
-  const expectedCfg = {
-    T1: { start: 101, count: 46, startAngle: 239.4 * Math.PI / 180 },
-    T2: { start: 201, count: 62, startAngle: 213.1 * Math.PI / 180 },
-    T3: { start: 301, count: 58, startAngle: 237.0 * Math.PI / 180 },
-  }[tierId];
-
-  if (detected.length > 0 && expectedCfg && detected.length === expectedCfg.count) {
-    // 全ブロック数が一致していれば、開始ブロックから時計回り（角度減少順）に1対1で対応付け
-    const sortedDesc = [...detected].sort((a, b) => b.center - a.center);
-    let startIdx = 0;
-    let bestStartDist = Infinity;
-    for (let i = 0; i < sortedDesc.length; i++) {
-      let d = sortedDesc[i].center - expectedCfg.startAngle;
-      while (d > Math.PI) d -= Math.PI * 2;
-      while (d < -Math.PI) d += Math.PI * 2;
-      if (Math.abs(d) < bestStartDist) {
-        bestStartDist = Math.abs(d);
-        startIdx = i;
-      }
-    }
-    const offset = Number(blockId) - expectedCfg.start;
-    activeBlockBounds = sortedDesc[(startIdx + offset + sortedDesc.length) % sortedDesc.length];
-  } else if (detected.length > 0) {
+  if (detected.length > 0) {
     let best = detected[0];
     let bestDist = Infinity;
     for (const b of detected) {
@@ -334,7 +317,13 @@ function showCustomBlock(blockId, layout, tier, sectorIndex) {
     for (let col = 0; col < count; col++) {
       const x = startX + visibleSlotIndexes[col] * (seatWidth + colGap);
       const rowT = (rowNumber - 1) / Math.max(totalRows - 1, 1);
-      const theta = seatTheta(sectorIndex, col, count, rowT);
+      let seatColRatio = count > 1 ? col / (count - 1) : 0.5;
+      if (layout.rowSlotCounts?.[row - 1]) {
+        seatColRatio = slotCount > 1 ? visibleSlotIndexes[col] / (slotCount - 1) : 0.5;
+      } else if (layout.narrowRows && row <= layout.narrowRows) {
+        seatColRatio = layout.narrowSide === "right" ? 0.5 + seatColRatio * 0.5 : seatColRatio * 0.5;
+      }
+      const theta = seatTheta(sectorIndex, col, count, rowT, seatColRatio);
       const t = 0.2 + rowT * 0.65;
       const radii = seatRadii(tier, t);
       const position = new THREE.Vector3(
@@ -351,7 +340,14 @@ function showCustomBlock(blockId, layout, tier, sectorIndex) {
       const id = `${blockId}-${rowNumber}-${idNumber}`;
       markers.push(`<g class="seat-choice" data-seat-index="${index}" tabindex="0" role="button" aria-label="${id}"><rect x="${x}" y="${y}" width="${seatWidth}" height="${seatHeight}" rx="3"/><text x="${x + seatWidth / 2}" y="${y + seatHeight / 2}">${id}</text><title>${id}</title></g>`);
       seatPositions[index] = position;
-      seatMeta[index] = { blockAngle: sectorIndex, colRatio: count > 1 ? col / (count - 1) : 0.5, theta, t: (rowNumber - 1) / Math.max(totalRows - 1, 1) };
+      let colRatio = count > 1 ? col / (count - 1) : 0.5;
+      if (layout.rowSlotCounts?.[row - 1]) {
+        colRatio = slotCount > 1 ? visibleSlotIndexes[col] / (slotCount - 1) : 0.5;
+      } else if (layout.narrowRows && row <= layout.narrowRows) {
+        const halfRatio = colRatio * 0.5;
+        colRatio = layout.narrowSide === "right" ? 0.5 + halfRatio : halfRatio;
+      }
+      seatMeta[index] = { blockAngle: sectorIndex, colRatio, theta, t: (rowNumber - 1) / Math.max(totalRows - 1, 1) };
       index++;
     }
   }
@@ -395,8 +391,8 @@ function lerpAngleRange(a, b, alpha) {
   };
 }
 
-function seatTheta(blockAngle, col, count, rowT = 0.5) {
-  const ratio = count > 1 ? col / (count - 1) : 0.5;
+function seatTheta(blockAngle, col, count, rowT = 0.5, customRatio = null) {
+  const ratio = customRatio !== null ? customRatio : (count > 1 ? col / (count - 1) : 0.5);
   if (activeBlockBounds) {
     const f = activeBlockBounds.front || activeBlockBounds;
     const m = activeBlockBounds.mid || activeBlockBounds;
@@ -440,14 +436,19 @@ function snapToSeatSurface(pos, tier, meta) {
 
   if (rMin <= rMax) {
     const targetR = rMin + (rMax - rMin) * t;
-    for (const offset of [0, 0.7, -0.7, 1.4, -1.4]) {
-      const r = targetR + offset;
-      const x = dirX * r;
-      const z = dirZ * r;
-      raycaster.set(new THREE.Vector3(x, tier.rayMaxY, z), downDir);
-      const hits = raycaster.intersectObjects(seatMeshes, false);
-      if (hits.length > 0) {
-        return new THREE.Vector3(x, hits[0].point.y + EYE_HEIGHT, z);
+    for (const dAng of [0, 0.015, -0.015, 0.03, -0.03]) {
+      const a = angle + dAng;
+      const ax = Math.cos(a);
+      const az = Math.sin(a);
+      for (const offset of [0, 0.8, -0.8, 1.8, -1.8, 3.0, -3.0]) {
+        const r = targetR + offset;
+        const x = ax * r;
+        const z = az * r;
+        raycaster.set(new THREE.Vector3(x, tier.rayMaxY, z), downDir);
+        const hits = raycaster.intersectObjects(seatMeshes, false);
+        if (hits.length > 0) {
+          return new THREE.Vector3(x, hits[0].point.y + EYE_HEIGHT, z);
+        }
       }
     }
   }
@@ -515,6 +516,8 @@ function stopLook(event) {
 renderer.domElement.addEventListener("pointerup", stopLook);
 renderer.domElement.addEventListener("pointercancel", stopLook);
 
+
+
 function loadModel() {
   const dracoLoader = new DRACOLoader();
   dracoLoader.setDecoderPath("https://www.gstatic.com/draco/versioned/decoders/1.5.7/");
@@ -552,9 +555,9 @@ function loadModel() {
       }
     });
 
-    const gapThresh = (Math.PI / 180) * 0.18;
-    const minBlockWidth = (Math.PI / 180) * 1.0;
-    const extractSliceBlocks = (angles) => {
+    const tierGapDeg = { T1: 0.34, T2: 0.22, T3: 0.26 };
+    const minBlockWidth = (Math.PI / 180) * 1.8;
+    const extractSliceBlocks = (angles, gapThresh) => {
       const arr = angles.sort((a, b) => a - b);
       const list = [];
       if (arr.length === 0) return list;
@@ -596,7 +599,7 @@ function loadModel() {
     };
 
     const hasCloseBlock = (center, list) => {
-      const tol = (Math.PI / 180) * 2.5;
+      const tol = (Math.PI / 180) * 3.8;
       return list.some((b) => {
         let d = b.center - center;
         while (d > Math.PI) d -= Math.PI * 2;
@@ -606,9 +609,10 @@ function loadModel() {
     };
 
     for (const tierKey of ["T1", "T2", "T3"]) {
-      const frontList = extractSliceBlocks(tierAngles[tierKey][0]);
-      const midList = extractSliceBlocks(tierAngles[tierKey][1]);
-      const backList = extractSliceBlocks(tierAngles[tierKey][2]);
+      const gapThresh = (Math.PI / 180) * tierGapDeg[tierKey];
+      const frontList = extractSliceBlocks(tierAngles[tierKey][0], gapThresh);
+      const midList = extractSliceBlocks(tierAngles[tierKey][1], gapThresh);
+      const backList = extractSliceBlocks(tierAngles[tierKey][2], gapThresh);
 
       // 中列をベースにしつつ、ゲート上(後列のみ)やスクリーン前(前列のみ)のブロックも補完
       const combined = [...midList];
@@ -628,7 +632,6 @@ function loadModel() {
         back: findClosestSliceBlock(m.center, backList, m),
       }));
     }
-    console.log("検出された3Dブロック数:", { T1: tierBlocksMap.T1.length, T2: tierBlocksMap.T2.length, T3: tierBlocksMap.T3.length });
     scene.add(model);
     const bounds = new THREE.Box3().setFromObject(model);
     const size = bounds.getSize(new THREE.Vector3());
